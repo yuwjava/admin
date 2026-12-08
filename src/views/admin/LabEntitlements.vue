@@ -68,10 +68,39 @@ interface LabPlanRuleRow {
   product_active?: boolean
 }
 
-const activeTab = ref<'codes' | 'plans'>('codes')
+interface LabClassTaskRow {
+  id: number
+  task_code: string
+  lesson_id: string
+  lesson_title: string
+  class_label: string
+  status: 'active' | 'expired' | 'closed' | string
+  completed_count: number
+  total_attempts: number
+  avg_accuracy: number
+  full_score_count: number
+  expires_at: string
+  created_at: string
+}
+
+const activeTab = ref<'codes' | 'plans' | 'tasks'>('codes')
 const loading = ref(true)
 const notice = ref('')
 const errorMsg = ref('')
+
+// 班级任务码统计（只读）
+const tasksLoading = ref(false)
+const taskRows = ref<LabClassTaskRow[]>([])
+const taskPagination = ref({
+  page: 1,
+  page_size: 20,
+  total: 0,
+  total_page: 1,
+})
+const taskFilters = reactive({
+  keyword: '',
+  status: '__all__',
+})
 
 const rows = ref<LabEntitlementRow[]>([])
 const pagination = ref({
@@ -452,6 +481,34 @@ async function saveAllPlanRules() {
   }
 }
 
+async function fetchClassTasks(page = taskPagination.value.page) {
+  tasksLoading.value = true
+  errorMsg.value = ''
+  try {
+    const res = await adminAPI.getLabClassTasks({
+      page,
+      page_size: taskPagination.value.page_size,
+      keyword: taskFilters.keyword.trim() || undefined,
+      status: taskFilters.status !== '__all__' ? taskFilters.status : undefined,
+    })
+    taskRows.value = res.data?.data || []
+    if (res.data?.pagination) {
+      taskPagination.value = res.data.pagination
+    }
+  } catch (err) {
+    showError(extractApiError(err, '加载班级任务码统计失败'))
+  } finally {
+    tasksLoading.value = false
+  }
+}
+
+function switchTab(tab: 'codes' | 'plans' | 'tasks') {
+  activeTab.value = tab
+  if (tab === 'tasks' && taskRows.value.length === 0 && !tasksLoading.value) {
+    void fetchClassTasks(1)
+  }
+}
+
 onMounted(async () => {
   await Promise.all([fetchPlanRules(), fetchEntitlements(1)])
 })
@@ -467,11 +524,14 @@ onMounted(async () => {
         </p>
       </div>
       <div class="flex items-center gap-2">
-        <Button :variant="activeTab === 'codes' ? 'default' : 'outline'" size="sm" @click="activeTab = 'codes'">
+        <Button :variant="activeTab === 'codes' ? 'default' : 'outline'" size="sm" @click="switchTab('codes')">
           激活码台账
         </Button>
-        <Button :variant="activeTab === 'plans' ? 'default' : 'outline'" size="sm" @click="activeTab = 'plans'">
+        <Button :variant="activeTab === 'plans' ? 'default' : 'outline'" size="sm" @click="switchTab('plans')">
           SKU 套餐规则配置
+        </Button>
+        <Button :variant="activeTab === 'tasks' ? 'default' : 'outline'" size="sm" @click="switchTab('tasks')">
+          班级任务码统计
         </Button>
       </div>
     </div>
@@ -651,7 +711,7 @@ onMounted(async () => {
     </div>
 
     <!-- Tab 2: SKU 套餐规则配置 -->
-    <div v-else class="space-y-4">
+    <div v-else-if="activeTab === 'plans'" class="space-y-4">
       <div class="flex flex-wrap items-center justify-between gap-3 rounded-xl border bg-card p-4">
         <div class="text-sm text-muted-foreground">
           每条规则通过 <code class="rounded bg-muted px-1 py-0.5 font-mono">sku_code</code>（须以 <code class="font-mono">xiaobei_</code> 开头）自动对接商城里的商品 SKU 价格与库存；保存后前台 <code class="font-mono">/play/</code> 弹窗即时更新多档价格锚点。
@@ -799,6 +859,109 @@ onMounted(async () => {
           </div>
         </div>
       </div>
+    </div>
+
+    <!-- Tab 3: 班级任务码统计（只读） -->
+    <div v-else class="space-y-4">
+      <div class="flex flex-wrap items-center justify-between gap-3 rounded-xl border bg-card p-4">
+        <div class="flex flex-wrap items-center gap-2.5">
+          <Input
+            v-model="taskFilters.keyword"
+            placeholder="搜索任务码 / 课例 / 班级名"
+            class="w-64"
+            @keyup.enter="fetchClassTasks(1)"
+          />
+          <Select v-model="taskFilters.status" @update:model-value="fetchClassTasks(1)">
+            <SelectTrigger class="w-36"><SelectValue placeholder="任务状态" /></SelectTrigger>
+            <SelectContent>
+              <SelectItem value="__all__">全部状态</SelectItem>
+              <SelectItem value="active">进行中 (72h)</SelectItem>
+              <SelectItem value="expired">已过期</SelectItem>
+              <SelectItem value="closed">已关闭</SelectItem>
+            </SelectContent>
+          </Select>
+          <Button variant="secondary" size="sm" @click="fetchClassTasks(1)">查询</Button>
+        </div>
+        <Button variant="outline" size="sm" :disabled="tasksLoading" @click="fetchClassTasks(taskPagination.page)">
+          {{ tasksLoading ? '刷新中…' : '刷新统计' }}
+        </Button>
+      </div>
+
+      <div class="rounded-xl border bg-card overflow-x-auto">
+        <TableSkeleton v-if="tasksLoading" :columns="8" :rows="6" />
+        <Table v-else>
+          <TableHeader>
+            <TableRow>
+              <TableHead>任务码</TableHead>
+              <TableHead>课例</TableHead>
+              <TableHead>班级标签</TableHead>
+              <TableHead>状态</TableHead>
+              <TableHead>已交学号 / 人次</TableHead>
+              <TableHead>平均正确率</TableHead>
+              <TableHead>满星人数</TableHead>
+              <TableHead>创建 / 截止时间</TableHead>
+            </TableRow>
+          </TableHeader>
+          <TableBody>
+            <TableRow v-if="taskRows.length === 0">
+              <TableCell colspan="8" class="py-10 text-center text-muted-foreground">暂无班级任务码记录</TableCell>
+            </TableRow>
+            <TableRow v-for="task in taskRows" :key="task.id">
+              <TableCell>
+                <span class="font-mono text-sm font-bold text-emerald-700">{{ task.task_code }}</span>
+              </TableCell>
+              <TableCell>
+                <div class="text-sm font-medium">{{ task.lesson_title || task.lesson_id }}</div>
+                <div class="font-mono text-xs text-muted-foreground">{{ task.lesson_id }}</div>
+              </TableCell>
+              <TableCell>
+                <span class="text-sm">{{ task.class_label || '未填班级' }}</span>
+              </TableCell>
+              <TableCell>
+                <span
+                  v-if="task.status === 'active'"
+                  class="rounded-full bg-emerald-100 px-2.5 py-0.5 text-xs font-medium text-emerald-800"
+                >
+                  进行中
+                </span>
+                <span
+                  v-else-if="task.status === 'expired'"
+                  class="rounded-full bg-gray-100 px-2.5 py-0.5 text-xs font-medium text-gray-700"
+                >
+                  已过期
+                </span>
+                <span
+                  v-else
+                  class="rounded-full bg-red-100 px-2.5 py-0.5 text-xs font-medium text-red-700"
+                >
+                  已关闭
+                </span>
+              </TableCell>
+              <TableCell>
+                <span class="font-mono text-sm font-semibold">{{ task.completed_count }}</span>
+                <span class="text-xs text-muted-foreground"> 人（{{ task.total_attempts }} 次）</span>
+              </TableCell>
+              <TableCell>
+                <span class="font-mono text-sm">{{ task.completed_count > 0 ? `${task.avg_accuracy}%` : '-' }}</span>
+              </TableCell>
+              <TableCell>
+                <span class="font-mono text-sm">{{ task.full_score_count }}</span>
+              </TableCell>
+              <TableCell class="text-xs text-muted-foreground">
+                <div>建：{{ formatDate(task.created_at) }}</div>
+                <div>止：{{ formatDate(task.expires_at) }}</div>
+              </TableCell>
+            </TableRow>
+          </TableBody>
+        </Table>
+      </div>
+
+      <ListPagination
+        :page="taskPagination.page"
+        :total-page="taskPagination.total_page"
+        :total="taskPagination.total"
+        @change="(p: number) => fetchClassTasks(p)"
+      />
     </div>
 
     <!-- 手动发码弹窗 -->

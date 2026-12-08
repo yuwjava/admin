@@ -550,4 +550,6 @@ export const adminAPI = {
   getLabPlanRules: () => api.get('/admin/lab-entitlements/plans'),
   updateLabPlanRules: (data: { rules: Record<string, unknown>[] }) =>
     api.put('/admin/lab-entitlements/plans', data),
+  getLabClassTasks: (params?: { page?: number; page_size?: number; keyword?: string; lesson_id?: string; status?: string }) =>
+    api.get('/admin/lab-entitlements/class-tasks', { params }),
 }
