@@ -54,6 +54,12 @@ const routes = [
         meta: { permission: 'GET:/admin/gift-cards' },
       },
       {
+        path: 'lab-entitlements',
+        name: 'lab-entitlements',
+        component: () => import('@/views/admin/LabEntitlements.vue'),
+        meta: { permission: 'GET:/admin/lab-entitlements' },
+      },
+      {
         path: 'orders',
         name: 'orders',
         component: () => import('@/views/admin/Orders.vue'),

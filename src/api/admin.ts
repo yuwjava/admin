@@ -535,4 +535,19 @@ export const adminAPI = {
     api.get(`/admin/ads/render/${slotCode}`, { params }),
   reportAdImpression: (data: { tenant: string; client: string; slot_code: string; items: { ad_id: number; impression_token: string }[] }) =>
     api.post('/admin/ads/impression', data),
+
+  // 小备科学实验室会员与多套餐规则管理
+  getLabEntitlements: (params?: { page?: number; page_size?: number; keyword?: string; plan_slug?: string; status?: string }) =>
+    api.get('/admin/lab-entitlements', { params }),
+  createLabEntitlement: (data: Record<string, unknown>) =>
+    api.post('/admin/lab-entitlements', data),
+  updateLabEntitlement: (id: number, data: Record<string, unknown>) =>
+    api.put(`/admin/lab-entitlements/${id}`, data),
+  unbindLabEntitlementDevices: (id: number) =>
+    api.post(`/admin/lab-entitlements/${id}/unbind-devices`),
+  resendLabEntitlementEmail: (id: number, data?: { email?: string }) =>
+    api.post(`/admin/lab-entitlements/${id}/resend-email`, data || {}),
+  getLabPlanRules: () => api.get('/admin/lab-entitlements/plans'),
+  updateLabPlanRules: (data: { rules: Record<string, unknown>[] }) =>
+    api.put('/admin/lab-entitlements/plans', data),
 }

@@ -207,6 +207,12 @@ const navGroups = computed<NavGroup[]>(() => {
           icon: KeyRound,
           permission: 'GET:/admin/card-secrets',
         },
+        {
+          label: '实验室会员',
+          to: '/lab-entitlements',
+          icon: Crown,
+          permission: 'GET:/admin/lab-entitlements',
+        },
       ],
     },
     {
