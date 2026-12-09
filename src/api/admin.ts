@@ -552,4 +552,21 @@ export const adminAPI = {
     api.put('/admin/lab-entitlements/plans', data),
   getLabClassTasks: (params?: { page?: number; page_size?: number; keyword?: string; lesson_id?: string; status?: string }) =>
     api.get('/admin/lab-entitlements/class-tasks', { params }),
+  getLabFeatureFlags: () => api.get('/admin/lab-entitlements/feature-flags'),
+  updateLabFeatureFlags: (data: Record<string, boolean>) =>
+    api.put('/admin/lab-entitlements/feature-flags', data),
+  getLabTeacherRewardRule: () => api.get('/admin/lab-entitlements/teacher-reward-rule'),
+  updateLabTeacherRewardRule: (data: Record<string, unknown>) =>
+    api.put('/admin/lab-entitlements/teacher-reward-rule', data),
+  getLabTeacherAnnualPassConfig: () => api.get('/admin/lab-entitlements/teacher-annual-pass'),
+  updateLabTeacherAnnualPassConfig: (data: Record<string, unknown>) =>
+    api.put('/admin/lab-entitlements/teacher-annual-pass', data),
+  getLabKitBatches: (params?: { page?: number; page_size?: number }) =>
+    api.get('/admin/lab-entitlements/kit-batches', { params }),
+  createLabKitBatch: (data: Record<string, unknown>) =>
+    api.post('/admin/lab-entitlements/kit-batches', data),
+  exportLabKitBatchCSV: (id: number) =>
+    api.get(`/admin/lab-entitlements/kit-batches/${id}/export.csv`, { blob: true }),
+  voidLabKitBatch: (id: number) =>
+    api.post(`/admin/lab-entitlements/kit-batches/${id}/void`),
 }

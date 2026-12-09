@@ -79,14 +79,70 @@ interface LabClassTaskRow {
   total_attempts: number
   avg_accuracy: number
   full_score_count: number
+  reward_coupon_code?: string
+  reward_issued_at?: string
   expires_at: string
   created_at: string
 }
 
-const activeTab = ref<'codes' | 'plans' | 'tasks'>('codes')
+interface LabFeatureFlagsState {
+  teacher_reward_coupon_enabled: boolean
+  teacher_annual_pass_enabled: boolean
+  physical_kit_redeem_enabled: boolean
+  school_license_enabled: boolean
+}
+
+interface LabTeacherRewardRuleState {
+  enabled: boolean
+  threshold: number
+  coupon_type: 'fixed' | 'percent'
+  coupon_value: number
+  min_amount: number
+  max_discount: number
+  valid_days: number
+  scope_type: 'all' | 'product'
+  scope_ref_ids_text: string
+  daily_issue_limit: number
+  min_correct_required: number
+  display_title: string
+  display_desc: string
+  shop_cta_url: string
+}
+
+const activeTab = ref<'codes' | 'plans' | 'tasks' | 'growth' | 'kits'>('codes')
 const loading = ref(true)
 const notice = ref('')
 const errorMsg = ref('')
+
+interface LabKitBatchRow {
+  id: number
+  batch_no: string
+  title: string
+  kit_sku: string
+  grade_term: string
+  plan_slug: string
+  validity_days: number
+  max_devices: number
+  total_count: number
+  redeemed_count: number
+  status: string
+  note: string
+  created_at: string
+}
+
+const kitsLoading = ref(false)
+const kitCreating = ref(false)
+const kitBatches = ref<LabKitBatchRow[]>([])
+const kitForm = reactive({
+  title: '',
+  kit_sku: 'KIT-4UP-CIRCUIT',
+  grade_term: '全年级上册',
+  plan_slug: 'xiaobei_year_all',
+  validity_days: 365,
+  max_devices: 3,
+  total_count: 100,
+  note: '',
+})
 
 // 班级任务码统计（只读）
 const tasksLoading = ref(false)
@@ -120,12 +176,48 @@ const plansLoading = ref(false)
 const plansSaving = ref(false)
 const planRules = ref<LabPlanRuleRow[]>([])
 
+// 全局功能灰度开关 & 教师可配置发券规则
+const growthLoading = ref(false)
+const flagsSaving = ref(false)
+const rewardSaving = ref(false)
+const annualPassSaving = ref(false)
+const annualPassConfig = reactive({
+  term_ttl_days: 180,
+  max_tasks_per_class: 60,
+  sku_code: 'xiaobei_teacher_annual',
+  shop_discount_note: '支持整学期 180 天班级任务留存与一键导出班级学情评价 CSV 报表。',
+})
+const featureFlags = reactive<LabFeatureFlagsState>({
+  teacher_reward_coupon_enabled: true,
+  teacher_annual_pass_enabled: false,
+  physical_kit_redeem_enabled: false,
+  school_license_enabled: false,
+})
+const rewardRule = reactive<LabTeacherRewardRuleState>({
+  enabled: true,
+  threshold: 15,
+  coupon_type: 'fixed',
+  coupon_value: 5,
+  min_amount: 0,
+  max_discount: 0,
+  valid_days: 30,
+  scope_type: 'all',
+  scope_ref_ids_text: '',
+  daily_issue_limit: 50,
+  min_correct_required: 1,
+  display_title: '本班满 {{threshold}} 位同学完成复习，自动解锁教师专属课件券',
+  display_desc: '达标后系统自动生成一张一次性商城优惠码，可用于备课箱商城抵扣配套课件与逐字稿。',
+  shop_cta_url: 'https://shop.beikevip.site/',
+})
+
 // 手动发码弹窗
 const grantOpen = ref(false)
 const grantSubmitting = ref(false)
 const grantError = ref('')
 const grantForm = reactive({
   plan_slug: 'xiaobei_term_2026f',
+  license_type: 'family' as 'family' | 'school',
+  school_name: '',
   email: '',
   validity_mode: '__plan__',
   fixed_expires_at: '2027-02-28',
@@ -273,8 +365,10 @@ async function submitGrant() {
   try {
     const payload: Record<string, unknown> = {
       plan_slug: grantForm.plan_slug,
+      license_type: grantForm.license_type,
+      school_name: grantForm.license_type === 'school' ? grantForm.school_name.trim() : '',
       email: grantForm.email.trim(),
-      max_devices: Number(grantForm.max_devices) || 3,
+      max_devices: Number(grantForm.max_devices) || (grantForm.license_type === 'school' ? 100 : 3),
       note: grantForm.note.trim(),
       send_email: grantForm.send_email,
     }
@@ -502,10 +596,196 @@ async function fetchClassTasks(page = taskPagination.value.page) {
   }
 }
 
-function switchTab(tab: 'codes' | 'plans' | 'tasks') {
+async function fetchGrowthSettings() {
+  growthLoading.value = true
+  errorMsg.value = ''
+  try {
+    const [flagRes, ruleRes, annualRes] = await Promise.all([
+      adminAPI.getLabFeatureFlags(),
+      adminAPI.getLabTeacherRewardRule(),
+      adminAPI.getLabTeacherAnnualPassConfig(),
+    ])
+    const ap = annualRes.data?.data
+    if (ap) {
+      annualPassConfig.term_ttl_days = Number(ap.term_ttl_days) || 180
+      annualPassConfig.max_tasks_per_class = Number(ap.max_tasks_per_class) || 60
+      annualPassConfig.sku_code = String(ap.sku_code || '')
+      annualPassConfig.shop_discount_note = String(ap.shop_discount_note || '')
+    }
+    const f = flagRes.data?.data
+    if (f) {
+      featureFlags.teacher_reward_coupon_enabled = Boolean(f.teacher_reward_coupon_enabled)
+      featureFlags.teacher_annual_pass_enabled = Boolean(f.teacher_annual_pass_enabled)
+      featureFlags.physical_kit_redeem_enabled = Boolean(f.physical_kit_redeem_enabled)
+      featureFlags.school_license_enabled = Boolean(f.school_license_enabled)
+    }
+    const r = ruleRes.data?.data
+    if (r) {
+      rewardRule.enabled = Boolean(r.enabled)
+      rewardRule.threshold = Number(r.threshold) || 15
+      rewardRule.coupon_type = r.coupon_type === 'percent' ? 'percent' : 'fixed'
+      rewardRule.coupon_value = Number(r.coupon_value) || 5
+      rewardRule.min_amount = Number(r.min_amount) || 0
+      rewardRule.max_discount = Number(r.max_discount) || 0
+      rewardRule.valid_days = Number(r.valid_days) || 30
+      rewardRule.scope_type = r.scope_type === 'product' ? 'product' : 'all'
+      rewardRule.scope_ref_ids_text = Array.isArray(r.scope_ref_ids) ? r.scope_ref_ids.join(',') : ''
+      rewardRule.daily_issue_limit = Number(r.daily_issue_limit) || 0
+      rewardRule.min_correct_required = Number(r.min_correct_required) || 0
+      rewardRule.display_title = String(r.display_title || '')
+      rewardRule.display_desc = String(r.display_desc || '')
+      rewardRule.shop_cta_url = String(r.shop_cta_url || 'https://shop.beikevip.site/')
+    }
+  } catch (err) {
+    showError(extractApiError(err, '加载商业开关与发券规则失败'))
+  } finally {
+    growthLoading.value = false
+  }
+}
+
+async function saveFeatureFlags() {
+  flagsSaving.value = true
+  errorMsg.value = ''
+  try {
+    await adminAPI.updateLabFeatureFlags({ ...featureFlags })
+    showNotice('商业功能灰度总控开关已保存并实时生效')
+  } catch (err) {
+    showError(extractApiError(err, '保存商业功能开关失败'))
+  } finally {
+    flagsSaving.value = false
+  }
+}
+
+async function saveTeacherRewardRule() {
+  rewardSaving.value = true
+  errorMsg.value = ''
+  try {
+    const scopeIds = rewardRule.scope_ref_ids_text
+      .split(/[,，\s]+/)
+      .map((s) => Number(s.trim()))
+      .filter((n) => Number.isInteger(n) && n > 0)
+    await adminAPI.updateLabTeacherRewardRule({
+      enabled: rewardRule.enabled,
+      threshold: Number(rewardRule.threshold) || 15,
+      coupon_type: rewardRule.coupon_type,
+      coupon_value: Number(rewardRule.coupon_value) || 5,
+      min_amount: Number(rewardRule.min_amount) || 0,
+      max_discount: Number(rewardRule.max_discount) || 0,
+      valid_days: Number(rewardRule.valid_days) || 30,
+      scope_type: rewardRule.scope_type,
+      scope_ref_ids: scopeIds,
+      daily_issue_limit: Number(rewardRule.daily_issue_limit) || 0,
+      min_correct_required: Number(rewardRule.min_correct_required) || 0,
+      display_title: rewardRule.display_title.trim(),
+      display_desc: rewardRule.display_desc.trim(),
+      shop_cta_url: rewardRule.shop_cta_url.trim(),
+    })
+    showNotice('教师 72h 班级任务码发券规则已保存并即时生效')
+  } catch (err) {
+    showError(extractApiError(err, '保存教师发券规则失败'))
+  } finally {
+    rewardSaving.value = false
+  }
+}
+
+async function saveTeacherAnnualPassConfig() {
+  annualPassSaving.value = true
+  errorMsg.value = ''
+  try {
+    await adminAPI.updateLabTeacherAnnualPassConfig({
+      term_ttl_days: Number(annualPassConfig.term_ttl_days) || 180,
+      max_tasks_per_class: Number(annualPassConfig.max_tasks_per_class) || 60,
+      sku_code: annualPassConfig.sku_code.trim(),
+      shop_discount_note: annualPassConfig.shop_discount_note.trim(),
+    })
+    showNotice('教师省心年卡预埋配置已保存（仍受总控开关控制）')
+  } catch (err) {
+    showError(extractApiError(err, '保存教师年卡配置失败'))
+  } finally {
+    annualPassSaving.value = false
+  }
+}
+
+function switchTab(tab: 'codes' | 'plans' | 'tasks' | 'growth' | 'kits') {
   activeTab.value = tab
   if (tab === 'tasks' && taskRows.value.length === 0 && !tasksLoading.value) {
     void fetchClassTasks(1)
+  }
+  if (tab === 'growth' && !growthLoading.value) {
+    void fetchGrowthSettings()
+  }
+  if (tab === 'kits' && !kitsLoading.value) {
+    void fetchKitBatches()
+  }
+}
+
+async function fetchKitBatches() {
+  kitsLoading.value = true
+  errorMsg.value = ''
+  try {
+    const res = await adminAPI.getLabKitBatches({ page: 1, page_size: 50 })
+    kitBatches.value = res.data?.data || []
+  } catch (err) {
+    showError(extractApiError(err, '加载实验盒一物一码批次失败'))
+  } finally {
+    kitsLoading.value = false
+  }
+}
+
+async function createKitBatch() {
+  if (!kitForm.title.trim()) {
+    showError('请填写实验盒批次名称')
+    return
+  }
+  kitCreating.value = true
+  errorMsg.value = ''
+  try {
+    await adminAPI.createLabKitBatch({
+      title: kitForm.title.trim(),
+      kit_sku: kitForm.kit_sku.trim(),
+      grade_term: kitForm.grade_term.trim(),
+      plan_slug: kitForm.plan_slug,
+      validity_days: Number(kitForm.validity_days) || 365,
+      max_devices: Number(kitForm.max_devices) || 3,
+      total_count: Number(kitForm.total_count) || 100,
+      note: kitForm.note.trim(),
+    })
+    kitForm.title = ''
+    kitForm.note = ''
+    showNotice('已批量生成实体实验盒一物一码，可立即导出印刷 CSV')
+    await fetchKitBatches()
+  } catch (err) {
+    showError(extractApiError(err, '批量生成实验盒一物一码失败'))
+  } finally {
+    kitCreating.value = false
+  }
+}
+
+async function downloadKitBatchCSV(batch: LabKitBatchRow) {
+  try {
+    const res = await adminAPI.exportLabKitBatchCSV(batch.id)
+    const blob = res.data instanceof Blob ? res.data : new Blob([res.data], { type: 'text/csv;charset=utf-8' })
+    const url = URL.createObjectURL(blob)
+    const a = document.createElement('a')
+    a.href = url
+    a.download = `beikexiang-kit-${batch.batch_no}.csv`
+    a.click()
+    URL.revokeObjectURL(url)
+    showNotice(`已导出批次 ${batch.batch_no} 印刷 CSV`)
+  } catch (err) {
+    showError(extractApiError(err, '导出实验盒 CSV 失败'))
+  }
+}
+
+async function handleVoidKitBatch(batch: LabKitBatchRow) {
+  const ok = await confirmAction(`确定作废批次 ${batch.batch_no} 内所有尚未核销的实验盒码吗？作废后不可恢复。`)
+  if (!ok) return
+  try {
+    await adminAPI.voidLabKitBatch(batch.id)
+    showNotice(`已作废批次 ${batch.batch_no}`)
+    await fetchKitBatches()
+  } catch (err) {
+    showError(extractApiError(err, '作废批次失败'))
   }
 }
 
@@ -532,6 +812,12 @@ onMounted(async () => {
         </Button>
         <Button :variant="activeTab === 'tasks' ? 'default' : 'outline'" size="sm" @click="switchTab('tasks')">
           班级任务码统计
+        </Button>
+        <Button :variant="activeTab === 'growth' ? 'default' : 'outline'" size="sm" @click="switchTab('growth')">
+          激励券与功能开关
+        </Button>
+        <Button :variant="activeTab === 'kits' ? 'default' : 'outline'" size="sm" @click="switchTab('kits')">
+          实体盒一物一码（预埋）
         </Button>
       </div>
     </div>
@@ -623,7 +909,15 @@ onMounted(async () => {
               <TableCell>
                 <div class="font-medium">{{ row.plan_title }}</div>
                 <div class="mt-0.5 text-xs text-muted-foreground">
-                  <span class="rounded bg-muted px-1.5 py-0.5">{{ row.source === 'manual' ? '后台手动' : '商城订单' }}</span>
+                  <span class="rounded bg-muted px-1.5 py-0.5">
+                    {{ row.source === 'manual' ? '后台手动' : row.source === 'kit' ? '实体盒核销' : '商城订单' }}
+                  </span>
+                  <span
+                    v-if="(row as any).license_type === 'school'"
+                    class="ml-1.5 rounded bg-indigo-100 px-1.5 py-0.5 font-medium text-indigo-800"
+                  >
+                    校级授权{{ (row as any).school_name ? ` · ${(row as any).school_name}` : '' }}
+                  </span>
                   <span v-if="row.order_no" class="ml-1.5 font-mono">{{ row.order_no }}</span>
                 </div>
                 <div v-if="row.note" class="mt-0.5 text-xs text-amber-700">备注：{{ row.note }}</div>
@@ -862,7 +1156,7 @@ onMounted(async () => {
     </div>
 
     <!-- Tab 3: 班级任务码统计（只读） -->
-    <div v-else class="space-y-4">
+    <div v-else-if="activeTab === 'tasks'" class="space-y-4">
       <div class="flex flex-wrap items-center justify-between gap-3 rounded-xl border bg-card p-4">
         <div class="flex flex-wrap items-center gap-2.5">
           <Input
@@ -899,12 +1193,13 @@ onMounted(async () => {
               <TableHead>已交学号 / 人次</TableHead>
               <TableHead>平均正确率</TableHead>
               <TableHead>满星人数</TableHead>
+              <TableHead>已发奖励券</TableHead>
               <TableHead>创建 / 截止时间</TableHead>
             </TableRow>
           </TableHeader>
           <TableBody>
             <TableRow v-if="taskRows.length === 0">
-              <TableCell colspan="8" class="py-10 text-center text-muted-foreground">暂无班级任务码记录</TableCell>
+              <TableCell colspan="9" class="py-10 text-center text-muted-foreground">暂无班级任务码记录</TableCell>
             </TableRow>
             <TableRow v-for="task in taskRows" :key="task.id">
               <TableCell>
@@ -947,6 +1242,21 @@ onMounted(async () => {
               <TableCell>
                 <span class="font-mono text-sm">{{ task.full_score_count }}</span>
               </TableCell>
+              <TableCell>
+                <div v-if="task.reward_coupon_code" class="space-y-0.5">
+                  <button
+                    type="button"
+                    class="font-mono text-xs font-bold text-amber-700 hover:underline"
+                    @click="copyText(task.reward_coupon_code, '奖励优惠码')"
+                  >
+                    {{ task.reward_coupon_code }}
+                  </button>
+                  <div v-if="task.reward_issued_at" class="text-[11px] text-muted-foreground">
+                    {{ formatDate(task.reward_issued_at) }}
+                  </div>
+                </div>
+                <span v-else class="text-xs text-muted-foreground">未触发</span>
+              </TableCell>
               <TableCell class="text-xs text-muted-foreground">
                 <div>建：{{ formatDate(task.created_at) }}</div>
                 <div>止：{{ formatDate(task.expires_at) }}</div>
@@ -962,6 +1272,293 @@ onMounted(async () => {
         :total="taskPagination.total"
         @change="(p: number) => fetchClassTasks(p)"
       />
+    </div>
+
+    <!-- Tab 4: 激励券与商业功能灰度开关 -->
+    <div v-else-if="activeTab === 'growth'" class="space-y-5">
+      <div class="rounded-xl border bg-card p-5 space-y-4">
+        <div class="flex flex-wrap items-center justify-between gap-3">
+          <div>
+            <h2 class="text-lg font-semibold">商业功能灰度总控开关（Feature Flags）</h2>
+            <p class="text-xs text-muted-foreground mt-0.5">
+              控制尚未正式上线的商业模块（如教师省心年卡、实体实验盒一物一码、校级授权），关闭时前端完全隐藏不外露。
+            </p>
+          </div>
+          <Button size="sm" :disabled="flagsSaving || growthLoading" @click="saveFeatureFlags">
+            {{ flagsSaving ? '保存中…' : '保存开关配置' }}
+          </Button>
+        </div>
+
+        <div class="grid gap-3 md:grid-cols-2">
+          <label class="flex items-start justify-between gap-3 rounded-lg border p-3.5 cursor-pointer">
+            <div>
+              <div class="text-sm font-medium">教师任务码达标自动发券</div>
+              <div class="text-xs text-muted-foreground mt-0.5">开启后，72h 班级任务达标时自动向老师发放可配置商城优惠码。</div>
+            </div>
+            <input v-model="featureFlags.teacher_reward_coupon_enabled" type="checkbox" class="mt-1 h-4 w-4 accent-emerald-600" />
+          </label>
+          <label class="flex items-start justify-between gap-3 rounded-lg border p-3.5 cursor-pointer">
+            <div>
+              <div class="text-sm font-medium">教师省心年卡入口（暂缓上线）</div>
+              <div class="text-xs text-muted-foreground mt-0.5">默认关闭；待全册配套课件与年卡 SKU 备齐后一键放量。</div>
+            </div>
+            <input v-model="featureFlags.teacher_annual_pass_enabled" type="checkbox" class="mt-1 h-4 w-4 accent-emerald-600" />
+          </label>
+          <label class="flex items-start justify-between gap-3 rounded-lg border p-3.5 cursor-pointer">
+            <div>
+              <div class="text-sm font-medium">实体实验盒一物一码兑换（暂缓上线）</div>
+              <div class="text-xs text-muted-foreground mt-0.5">默认关闭；待实体实验盒供应链确定后再开启兑换入口。</div>
+            </div>
+            <input v-model="featureFlags.physical_kit_redeem_enabled" type="checkbox" class="mt-1 h-4 w-4 accent-emerald-600" />
+          </label>
+          <label class="flex items-start justify-between gap-3 rounded-lg border p-3.5 cursor-pointer">
+            <div>
+              <div class="text-sm font-medium">学校 / 教研组授权入口（暂缓上线）</div>
+              <div class="text-xs text-muted-foreground mt-0.5">默认关闭；个体工商户阶段先不对外展示对公发票与校采入口。</div>
+            </div>
+            <input v-model="featureFlags.school_license_enabled" type="checkbox" class="mt-1 h-4 w-4 accent-emerald-600" />
+          </label>
+        </div>
+      </div>
+
+      <div class="rounded-xl border bg-card p-5 space-y-4">
+        <div class="flex flex-wrap items-center justify-between gap-3">
+          <div>
+            <h2 class="text-lg font-semibold">教师 72h 班级任务码奖励券规则（全参数可配置）</h2>
+            <p class="text-xs text-muted-foreground mt-0.5">
+              无任何硬编码金额：可随时调整达标人数、固定立减/百分比折扣、满减门槛、有效天数、适用范围与每日防刷上限。
+            </p>
+          </div>
+          <Button size="sm" :disabled="rewardSaving || growthLoading" @click="saveTeacherRewardRule">
+            {{ rewardSaving ? '保存中…' : '保存发券规则' }}
+          </Button>
+        </div>
+
+        <div class="grid gap-4 md:grid-cols-3">
+          <label class="flex items-center gap-2 text-sm font-medium md:col-span-3">
+            <input v-model="rewardRule.enabled" type="checkbox" class="h-4 w-4 accent-emerald-600" />
+            <span>启用本发券规则（关闭后新任务不显示激励进度条，已发历史券仍可查看）</span>
+          </label>
+
+          <div class="space-y-1">
+            <label class="text-xs font-medium text-muted-foreground">达标有效学号数（1~60）</label>
+            <Input v-model.number="rewardRule.threshold" type="number" min="1" max="60" />
+          </div>
+          <div class="space-y-1">
+            <label class="text-xs font-medium text-muted-foreground">优惠券类型</label>
+            <Select v-model="rewardRule.coupon_type">
+              <SelectTrigger><SelectValue /></SelectTrigger>
+              <SelectContent>
+                <SelectItem value="fixed">固定立减金额（元）</SelectItem>
+                <SelectItem value="percent">百分比立减（如 15 = 减 15%）</SelectItem>
+              </SelectContent>
+            </Select>
+          </div>
+          <div class="space-y-1">
+            <label class="text-xs font-medium text-muted-foreground">
+              {{ rewardRule.coupon_type === 'percent' ? '立减百分比（1~99）' : '立减金额（元）' }}
+            </label>
+            <Input v-model.number="rewardRule.coupon_value" type="number" step="0.1" min="0.1" />
+          </div>
+
+          <div class="space-y-1">
+            <label class="text-xs font-medium text-muted-foreground">满减门槛（元，0=无门槛）</label>
+            <Input v-model.number="rewardRule.min_amount" type="number" step="0.1" min="0" />
+          </div>
+          <div class="space-y-1">
+            <label class="text-xs font-medium text-muted-foreground">封顶优惠（元，百分比券可选，0=不封顶）</label>
+            <Input v-model.number="rewardRule.max_discount" type="number" step="0.1" min="0" />
+          </div>
+          <div class="space-y-1">
+            <label class="text-xs font-medium text-muted-foreground">优惠券有效天数（1~365）</label>
+            <Input v-model.number="rewardRule.valid_days" type="number" min="1" max="365" />
+          </div>
+
+          <div class="space-y-1">
+            <label class="text-xs font-medium text-muted-foreground">适用商品范围</label>
+            <Select v-model="rewardRule.scope_type">
+              <SelectTrigger><SelectValue /></SelectTrigger>
+              <SelectContent>
+                <SelectItem value="all">全场商品通用</SelectItem>
+                <SelectItem value="product">指定商品 ID</SelectItem>
+              </SelectContent>
+            </Select>
+          </div>
+          <div class="space-y-1">
+            <label class="text-xs font-medium text-muted-foreground">指定商品 ID（逗号分隔，范围选指定时生效）</label>
+            <Input v-model="rewardRule.scope_ref_ids_text" placeholder="例如：12,15,28" :disabled="rewardRule.scope_type !== 'product'" />
+          </div>
+          <div class="space-y-1">
+            <label class="text-xs font-medium text-muted-foreground">全站每日发券上限（0=不限制）</label>
+            <Input v-model.number="rewardRule.daily_issue_limit" type="number" min="0" max="10000" />
+          </div>
+
+          <div class="space-y-1">
+            <label class="text-xs font-medium text-muted-foreground">有效提交至少答对题数（防刷）</label>
+            <Input v-model.number="rewardRule.min_correct_required" type="number" min="0" max="20" />
+          </div>
+          <div class="space-y-1 md:col-span-2">
+            <label class="text-xs font-medium text-muted-foreground">去商城用券跳转链接</label>
+            <Input v-model="rewardRule.shop_cta_url" placeholder="https://shop.beikevip.site/" />
+          </div>
+
+          <div class="space-y-1 md:col-span-3">
+            <label class="text-xs font-medium text-muted-foreground">前端展示标题（支持 {{ '\{\{threshold\}\}' }} 占位符）</label>
+            <Input v-model="rewardRule.display_title" />
+          </div>
+          <div class="space-y-1 md:col-span-3">
+            <label class="text-xs font-medium text-muted-foreground">前端展示说明</label>
+            <Input v-model="rewardRule.display_desc" />
+          </div>
+        </div>
+      </div>
+
+      <div class="rounded-xl border bg-card p-5 space-y-4">
+        <div class="flex flex-wrap items-center justify-between gap-3">
+          <div>
+            <div class="flex items-center gap-2">
+              <h2 class="text-lg font-semibold">教师省心年卡预埋配置</h2>
+              <span
+                class="rounded-full px-2.5 py-0.5 text-xs font-medium"
+                :class="featureFlags.teacher_annual_pass_enabled ? 'bg-emerald-100 text-emerald-800' : 'bg-amber-100 text-amber-800'"
+              >
+                {{ featureFlags.teacher_annual_pass_enabled ? '已开启' : '默认关闭 · 暂缓上线' }}
+              </span>
+            </div>
+            <p class="text-xs text-muted-foreground mt-0.5">
+              开启总控开关「教师省心年卡入口」后生效：放开整学期任务码保留时长（最长 365 天）与班级学情评价 CSV 一键导出。
+            </p>
+          </div>
+          <Button size="sm" :disabled="annualPassSaving || growthLoading" @click="saveTeacherAnnualPassConfig">
+            {{ annualPassSaving ? '保存中…' : '保存年卡配置' }}
+          </Button>
+        </div>
+
+        <div class="grid gap-4 md:grid-cols-3">
+          <div class="space-y-1">
+            <label class="text-xs font-medium text-muted-foreground">学期长效任务保留天数（30~365）</label>
+            <Input v-model.number="annualPassConfig.term_ttl_days" type="number" min="30" max="365" />
+          </div>
+          <div class="space-y-1">
+            <label class="text-xs font-medium text-muted-foreground">单学期任务配额参考</label>
+            <Input v-model.number="annualPassConfig.max_tasks_per_class" type="number" min="1" max="500" />
+          </div>
+          <div class="space-y-1">
+            <label class="text-xs font-medium text-muted-foreground">关联商城年卡 SKU 编码</label>
+            <Input v-model="annualPassConfig.sku_code" placeholder="xiaobei_teacher_annual" />
+          </div>
+          <div class="space-y-1 md:col-span-3">
+            <label class="text-xs font-medium text-muted-foreground">年卡权益说明文案</label>
+            <Input v-model="annualPassConfig.shop_discount_note" />
+          </div>
+        </div>
+      </div>
+    </div>
+
+    <!-- Tab 5: 实体实验盒一物一码制码与导出（受 physical_kit_redeem_enabled 总控开关约束） -->
+    <div v-else class="space-y-5">
+      <div class="rounded-xl border bg-card p-5 space-y-4">
+        <div class="flex flex-wrap items-center justify-between gap-3">
+          <div>
+            <div class="flex items-center gap-2">
+              <h2 class="text-lg font-semibold">实体同步实验盒一物一码批量制码</h2>
+              <span
+                class="rounded-full px-2.5 py-0.5 text-xs font-medium"
+                :class="featureFlags.physical_kit_redeem_enabled ? 'bg-emerald-100 text-emerald-800' : 'bg-amber-100 text-amber-800'"
+              >
+                {{ featureFlags.physical_kit_redeem_enabled ? '核销已开启' : '默认关闭 · 暂缓上线' }}
+              </span>
+            </div>
+            <p class="text-xs text-muted-foreground mt-0.5">
+              提前建批并导出含 <code>?kit=BKKIT-...</code> 二维码直达链接的工厂印刷 CSV；前台核销入口需在「激励券与功能开关」打开总控开关后对外生效。
+            </p>
+          </div>
+          <Button size="sm" :disabled="kitCreating" @click="createKitBatch">
+            {{ kitCreating ? '制码中…' : '+ 批量生成盒码' }}
+          </Button>
+        </div>
+
+        <div class="grid gap-3 md:grid-cols-4">
+          <div class="space-y-1 md:col-span-2">
+            <label class="text-xs font-medium text-muted-foreground">批次 / 实验盒名称</label>
+            <Input v-model="kitForm.title" placeholder="例如：四年级上册电学同步实验盒（首批）" />
+          </div>
+          <div class="space-y-1">
+            <label class="text-xs font-medium text-muted-foreground">实验盒 SKU 编号</label>
+            <Input v-model="kitForm.kit_sku" placeholder="KIT-4UP-CIRCUIT" />
+          </div>
+          <div class="space-y-1">
+            <label class="text-xs font-medium text-muted-foreground">适用年级范围</label>
+            <Input v-model="kitForm.grade_term" placeholder="全年级上册 / 四年级上册" />
+          </div>
+          <div class="space-y-1">
+            <label class="text-xs font-medium text-muted-foreground">制码数量（1~5000）</label>
+            <Input v-model.number="kitForm.total_count" type="number" min="1" max="5000" />
+          </div>
+          <div class="space-y-1">
+            <label class="text-xs font-medium text-muted-foreground">激活有效天数</label>
+            <Input v-model.number="kitForm.validity_days" type="number" min="30" max="3650" />
+          </div>
+          <div class="space-y-1">
+            <label class="text-xs font-medium text-muted-foreground">单码家庭设备上限</label>
+            <Input v-model.number="kitForm.max_devices" type="number" min="1" max="10" />
+          </div>
+          <div class="space-y-1">
+            <label class="text-xs font-medium text-muted-foreground">供应商 / 印刷备注</label>
+            <Input v-model="kitForm.note" placeholder="选填" />
+          </div>
+        </div>
+      </div>
+
+      <div class="rounded-xl border bg-card overflow-x-auto">
+        <TableSkeleton v-if="kitsLoading" :rows="4" :columns="7" />
+        <Table v-else>
+          <TableHeader>
+            <TableRow>
+              <TableHead>批次号</TableHead>
+              <TableHead>实验盒名称 / SKU</TableHead>
+              <TableHead>适用范围</TableHead>
+              <TableHead>已核销 / 总数</TableHead>
+              <TableHead>状态</TableHead>
+              <TableHead>创建时间</TableHead>
+              <TableHead class="text-right">操作</TableHead>
+            </TableRow>
+          </TableHeader>
+          <TableBody>
+            <TableRow v-if="kitBatches.length === 0">
+              <TableCell colspan="7" class="py-10 text-center text-muted-foreground">
+                暂无实体实验盒制码批次
+              </TableCell>
+            </TableRow>
+            <TableRow v-for="b in kitBatches" :key="b.id">
+              <TableCell class="font-mono text-sm font-bold text-emerald-700">{{ b.batch_no }}</TableCell>
+              <TableCell>
+                <div class="font-medium">{{ b.title }}</div>
+                <div class="font-mono text-xs text-muted-foreground">{{ b.kit_sku || '-' }}</div>
+              </TableCell>
+              <TableCell class="text-sm">{{ b.grade_term || '全年级' }} · {{ b.validity_days }}天</TableCell>
+              <TableCell class="font-mono text-sm">{{ b.redeemed_count }} / {{ b.total_count }}</TableCell>
+              <TableCell>
+                <span
+                  class="rounded-full px-2.5 py-0.5 text-xs font-medium"
+                  :class="b.status === 'active' ? 'bg-emerald-100 text-emerald-800' : 'bg-red-100 text-red-700'"
+                >
+                  {{ b.status === 'active' ? '有效' : '已作废' }}
+                </span>
+              </TableCell>
+              <TableCell class="text-xs text-muted-foreground">{{ formatDate(b.created_at) }}</TableCell>
+              <TableCell class="text-right">
+                <div class="flex justify-end gap-2">
+                  <Button variant="outline" size="sm" @click="downloadKitBatchCSV(b)">导出印刷 CSV</Button>
+                  <Button v-if="b.status === 'active'" variant="destructive" size="sm" @click="handleVoidKitBatch(b)">
+                    作废未用码
+                  </Button>
+                </div>
+              </TableCell>
+            </TableRow>
+          </TableBody>
+        </Table>
+      </div>
     </div>
 
     <!-- 手动发码弹窗 -->
@@ -983,6 +1580,22 @@ onMounted(async () => {
               </SelectContent>
             </Select>
           </div>
+          <div class="grid grid-cols-2 gap-3">
+            <div>
+              <label class="mb-1 block text-xs font-medium">授权主体类型</label>
+              <Select v-model="grantForm.license_type">
+                <SelectTrigger><SelectValue /></SelectTrigger>
+                <SelectContent>
+                  <SelectItem value="family">家庭 / 个人激活码（≤20 台）</SelectItem>
+                  <SelectItem value="school">校级授权预埋码（≤500 台 · 默认关）</SelectItem>
+                </SelectContent>
+              </Select>
+            </div>
+            <div v-if="grantForm.license_type === 'school'">
+              <label class="mb-1 block text-xs font-medium">授权学校 / 教研组名称</label>
+              <Input v-model="grantForm.school_name" placeholder="例如：XX 实验小学科学组" />
+            </div>
+          </div>
           <div>
             <label class="mb-1 block text-xs font-medium">受赠/用户邮箱（选填，用于邮件发码与自助找回）</label>
             <Input v-model="grantForm.email" type="email" placeholder="parent@example.com" />
@@ -1001,8 +1614,15 @@ onMounted(async () => {
               </Select>
             </div>
             <div>
-              <label class="mb-1 block text-xs font-medium">家庭设备上限</label>
-              <Input v-model.number="grantForm.max_devices" type="number" min="1" max="20" />
+              <label class="mb-1 block text-xs font-medium">
+                {{ grantForm.license_type === 'school' ? '校级设备白名单上限（≤500）' : '家庭设备上限（≤20）' }}
+              </label>
+              <Input
+                v-model.number="grantForm.max_devices"
+                type="number"
+                min="1"
+                :max="grantForm.license_type === 'school' ? 500 : 20"
+              />
             </div>
           </div>
           <div v-if="grantForm.validity_mode === 'fixed_date'">
